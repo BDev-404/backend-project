@@ -72,6 +72,25 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"message": "Protocols API"})
 
+    def test_auth_routes_are_registered_on_auth_blueprint(self):
+        self.assertIn("auth", self.app.blueprints)
+        self.assertIn("protocols", self.app.blueprints)
+        route_endpoints = {
+            rule.rule: rule.endpoint for rule in self.app.url_map.iter_rules()
+        }
+        self.assertEqual(route_endpoints["/health"], "auth.health")
+        self.assertEqual(route_endpoints["/auth/register"], "auth.register")
+        self.assertEqual(route_endpoints["/auth/login"], "auth.login")
+        self.assertEqual(route_endpoints["/profile"], "auth.profile")
+        self.assertEqual(
+            route_endpoints["/exercise-protocols"],
+            "protocols.list_exercise_protocols",
+        )
+        self.assertEqual(
+            self.client.get("/health").get_json(),
+            {"status": "healthy"},
+        )
+
     def test_user_registration_sets_created_at(self):
         response = self._register("timestamped")
         self.assertEqual(response.status_code, 201)

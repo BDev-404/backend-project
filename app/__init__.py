@@ -4,6 +4,7 @@ from sqlalchemy import inspect, or_
 from .config import DevelopmentConfig, ProductionConfig, TestingConfig
 from .extensions import db, migrate
 from .models import User
+from .auth_routes import auth_bp
 from .routes import protocols_bp
 
 
@@ -31,6 +32,7 @@ def create_app(config_name, test_config=None):
 
     db.init_app(app)
     migrate.init_app(app, db, directory=app.config["MIGRATIONS_DIR"])
+    app.register_blueprint(auth_bp)
     app.register_blueprint(protocols_bp)
 
     with app.app_context():

@@ -108,6 +108,7 @@ responses use an `error` field.
 | Method | Path | Access | Description |
 |---|---|---|---|
 | `GET` | `/` | Public | Health-style response identifying the API |
+| `GET` | `/health` | Public | Return service health status |
 | `POST` | `/auth/register` | Public | Create a regular user |
 | `POST` | `/auth/login` | Public | Verify credentials and issue a bearer token |
 | `GET` | `/profile` | Authenticated | Return the current user's profile |
@@ -116,6 +117,10 @@ responses use an `error` field.
 | `GET` | `/exercise-protocols/<id>` | Authenticated | Read a protocol the user may access |
 | `PUT` | `/exercise-protocols/<id>` | Creating administrator | Update protocol fields and assignments |
 | `DELETE` | `/exercise-protocols/<id>` | Creating administrator | Delete a protocol |
+
+Identity and profile endpoints (`/auth/register`, `/auth/login`, `/profile`,
+and `/health`) are registered by `auth_bp`. Exercise-protocol endpoints are
+registered by `protocols_bp`.
 
 ### Example requests
 
