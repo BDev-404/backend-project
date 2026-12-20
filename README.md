@@ -111,11 +111,11 @@ responses use an `error` field.
 | `POST` | `/auth/register` | Public | Create a regular user |
 | `POST` | `/auth/login` | Public | Verify credentials and issue a bearer token |
 | `GET` | `/profile` | Authenticated | Return the current user's profile |
-| `POST` | `/exercise-protocols` | Administrator | Create a protocol and optionally assign users |
-| `GET` | `/exercise-protocols` | Authenticated | List protocols visible to the current user |
+| `POST` | `/exercise-protocols` | Administrator | Create a protocol |
+| `GET` | `/exercise-protocols` | Authenticated | List the caller's created protocols, paginated |
 | `GET` | `/exercise-protocols/<id>` | Authenticated | Read a protocol the user may access |
-| `PUT` | `/exercise-protocols/<id>` | Administrator | Update protocol fields and assignments |
-| `DELETE` | `/exercise-protocols/<id>` | Administrator | Delete a protocol |
+| `PUT` | `/exercise-protocols/<id>` | Creating administrator | Update protocol fields and assignments |
+| `DELETE` | `/exercise-protocols/<id>` | Creating administrator | Delete a protocol |
 
 ### Example requests
 
@@ -164,24 +164,37 @@ Content-Type: application/json
 
 {
   "name": "Knee strength",
-  "description": "Progressive strengthening exercises",
-  "usernames": ["alex"]
+  "description": "Progressive strengthening exercises"
 }
 ```
 
-`description` and `usernames` are optional when creating a protocol. The
-`usernames` value must be an array of existing usernames. Updating a protocol
-accepts one or more of `name`, `description`, and `usernames`.
+`description` is optional when creating a protocol. Updating a protocol accepts
+one or more of `name`, `description`, and `usernames`; `usernames` must be an
+array of existing usernames.
+
+List a page of the authenticated user's created protocols:
+
+```http
+GET /exercise-protocols?page=2&per_page=20
+Authorization: Bearer <access_token>
+```
+
+The `page` parameter defaults to `1`; `per_page` defaults to `10` and must be
+between `1` and `50`. Results are ordered by protocol ID ascending. The response
+includes the existing `exercise_protocols` array plus `page`, `per_page`,
+`total`, and `pages` metadata.
 
 ### Authorization and status codes
 
 - Missing, invalid, or expired bearer tokens return `401`.
 - Authenticated users without administrator privileges receive `403` for
   administrator-only changes.
-- Regular users can list and read only protocols assigned to them; administrators
-  can list and read all protocols.
-- Requests with invalid or incomplete data return `400`; unknown protocol IDs
-  return `404`.
+- The collection lists protocols created by the caller. Reading an individual
+  protocol is allowed for administrators and users assigned to it.
+- Updates and deletes require an administrator who created the protocol.
+- Invalid request bodies, unexpected fields, and invalid pagination parameters
+  return `400`; unauthorized access returns `403`; unknown protocol IDs return
+  `404`.
 - Registration returns `201` when successful. Protocol creation returns `201`,
   updates return `200`, and deletion returns `204` with an empty body.
 

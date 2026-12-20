@@ -315,12 +315,17 @@ class ApiTests(unittest.TestCase):
             ).status_code,
             200,
         )
-        self.assertEqual(
-            self.client.get(
-                f"/exercise-protocols/{protocol_id}", headers=unassigned_headers
-            ).status_code,
-            403,
+        forbidden_read = self.client.get(
+            f"/exercise-protocols/{protocol_id}", headers=unassigned_headers
         )
+        self.assertEqual(forbidden_read.status_code, 403)
+        self.assertEqual(
+            forbidden_read.get_json(),
+            {"error": "Access to this exercise protocol is forbidden"},
+        )
+        self.assertNotIn("id", forbidden_read.get_json())
+        self.assertNotIn("name", forbidden_read.get_json())
+        self.assertNotIn("description", forbidden_read.get_json())
         self.assertEqual(
             self.client.get(
                 f"/exercise-protocols/{assigned_protocol_id + 1}",
@@ -368,6 +373,295 @@ class ApiTests(unittest.TestCase):
             [protocol["id"] for protocol in listed_by_a],
             [created_a.get_json()["id"]],
         )
+
+    def test_protocol_collection_paginates_with_stable_creator_scoped_results(
+        self,
+    ):
+        with self.app.app_context():
+            owner_b = User(
+                username="page-owner-b",
+                email="page-owner-b@example.com",
+                role="admin",
+            )
+            owner_b.set_password("owner-b-password")
+            db.session.add(owner_b)
+            db.session.commit()
+
+        owner_a_headers = self.admin_headers
+        owner_b_headers = self._authorization(
+            "page-owner-b", "owner-b-password"
+        )
+        owner_a_ids = []
+        for name in ("Page A", "Page B", "Page C"):
+            created = self.client.post(
+                "/exercise-protocols",
+                headers=owner_a_headers,
+                json={"name": name},
+            )
+            self.assertEqual(created.status_code, 201)
+            owner_a_ids.append(created.get_json()["id"])
+
+        owner_b_created = self.client.post(
+            "/exercise-protocols",
+            headers=owner_b_headers,
+            json={"name": "Other owner's protocol"},
+        )
+        self.assertEqual(owner_b_created.status_code, 201)
+
+        first_page = self.client.get(
+            "/exercise-protocols?page=1&per_page=2",
+            headers=owner_a_headers,
+        )
+        self.assertEqual(first_page.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in first_page.get_json()["exercise_protocols"]],
+            owner_a_ids[:2],
+        )
+        self.assertEqual(
+            {
+                key: first_page.get_json()[key]
+                for key in ("page", "per_page", "total", "pages")
+            },
+            {"page": 1, "per_page": 2, "total": 3, "pages": 2},
+        )
+
+        second_page = self.client.get(
+            "/exercise-protocols?page=2&per_page=2",
+            headers=owner_a_headers,
+        )
+        self.assertEqual(second_page.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in second_page.get_json()["exercise_protocols"]],
+            owner_a_ids[2:],
+        )
+        self.assertEqual(
+            {
+                key: second_page.get_json()[key]
+                for key in ("page", "per_page", "total", "pages")
+            },
+            {"page": 2, "per_page": 2, "total": 3, "pages": 2},
+        )
+
+        default_page = self.client.get(
+            "/exercise-protocols", headers=owner_a_headers
+        ).get_json()
+        self.assertEqual(default_page["page"], 1)
+        self.assertEqual(default_page["per_page"], 10)
+
+        maximum_page_size = self.client.get(
+            "/exercise-protocols?per_page=50",
+            headers=owner_a_headers,
+        )
+        self.assertEqual(maximum_page_size.status_code, 200)
+        self.assertEqual(maximum_page_size.get_json()["per_page"], 50)
+        self.assertEqual(
+            len(maximum_page_size.get_json()["exercise_protocols"]), 3
+        )
+
+        empty_page = self.client.get(
+            "/exercise-protocols?page=3&per_page=2",
+            headers=owner_a_headers,
+        )
+        self.assertEqual(empty_page.status_code, 200)
+        self.assertEqual(empty_page.get_json()["exercise_protocols"], [])
+        self.assertEqual(empty_page.get_json()["pages"], 2)
+
+        too_many = self.client.get(
+            "/exercise-protocols?per_page=51",
+            headers=owner_a_headers,
+        )
+        self.assertEqual(too_many.status_code, 400)
+        self.assertEqual(
+            too_many.get_json(),
+            {"error": "per_page must be an integer from 1 to 50"},
+        )
+        invalid_page = self.client.get(
+            "/exercise-protocols?page=0",
+            headers=owner_a_headers,
+        )
+        self.assertEqual(invalid_page.status_code, 400)
+        self.assertEqual(
+            invalid_page.get_json(),
+            {"error": "page must be a positive integer"},
+        )
+
+    def test_protocol_update_and_delete_require_creator(self):
+        with self.app.app_context():
+            owner = User(
+                username="protocol-owner",
+                email="protocol-owner@example.com",
+                role="admin",
+            )
+            owner.set_password("owner-password")
+            other_admin = User(
+                username="other-admin",
+                email="other-admin@example.com",
+                role="admin",
+            )
+            other_admin.set_password("other-password")
+            db.session.add_all([owner, other_admin])
+            db.session.commit()
+
+        owner_headers = self._authorization("protocol-owner", "owner-password")
+        other_headers = self._authorization("other-admin", "other-password")
+        created = self.client.post(
+            "/exercise-protocols",
+            headers=owner_headers,
+            json={"name": "Owner's protocol"},
+        )
+        self.assertEqual(created.status_code, 201)
+        protocol_id = created.get_json()["id"]
+        path = f"/exercise-protocols/{protocol_id}"
+
+        owner_update = self.client.put(
+            path,
+            headers=owner_headers,
+            json={"name": "Updated by owner"},
+        )
+        self.assertEqual(owner_update.status_code, 200)
+
+        rejected_update = self.client.put(
+            path,
+            headers=other_headers,
+            json={"name": "Updated by another admin"},
+        )
+        self.assertEqual(rejected_update.status_code, 403)
+        self.assertEqual(
+            rejected_update.get_json(),
+            {"error": "Access to this exercise protocol is forbidden"},
+        )
+        with self.app.app_context():
+            protocol = db.session.get(ExerciseProtocol, protocol_id)
+            self.assertIsNotNone(protocol)
+            self.assertEqual(protocol.name, "Updated by owner")
+
+        rejected_delete = self.client.delete(path, headers=other_headers)
+        self.assertEqual(rejected_delete.status_code, 403)
+        self.assertEqual(
+            rejected_delete.get_json(),
+            {"error": "Access to this exercise protocol is forbidden"},
+        )
+        self.assertEqual(
+            self.client.get(path, headers=owner_headers).status_code, 200
+        )
+        self.assertEqual(
+            self.client.delete(path, headers=owner_headers).status_code, 204
+        )
+
+    def test_protocol_payload_validation_is_field_specific_and_consistent(self):
+        path = "/exercise-protocols"
+
+        missing_name = self.client.post(
+            path,
+            headers=self.admin_headers,
+            json={"description": "A description"},
+        )
+        self.assertEqual(missing_name.status_code, 400)
+        self.assertEqual(missing_name.get_json(), {"error": "name is required"})
+
+        invalid_description = self.client.post(
+            path,
+            headers=self.admin_headers,
+            json={"name": "Routine", "description": 42},
+        )
+        self.assertEqual(invalid_description.status_code, 400)
+        self.assertEqual(
+            invalid_description.get_json(),
+            {"error": "description must be a string or null"},
+        )
+
+        unexpected_create_field = self.client.post(
+            path,
+            headers=self.admin_headers,
+            json={"name": "Routine", "usernames": []},
+        )
+        self.assertEqual(unexpected_create_field.status_code, 400)
+        self.assertEqual(
+            unexpected_create_field.get_json(),
+            {"error": "unexpected field: usernames"},
+        )
+
+        created = self.client.post(
+            path,
+            headers=self.admin_headers,
+            json={"name": "Routine"},
+        )
+        self.assertEqual(created.status_code, 201)
+        protocol_id = created.get_json()["id"]
+        item_path = f"{path}/{protocol_id}"
+
+        invalid_usernames = self.client.put(
+            item_path,
+            headers=self.admin_headers,
+            json={"usernames": "not-a-list"},
+        )
+        self.assertEqual(invalid_usernames.status_code, 400)
+        self.assertEqual(
+            invalid_usernames.get_json(),
+            {"error": "usernames must be a list of non-empty strings"},
+        )
+
+        missing_usernames = self.client.put(
+            item_path,
+            headers=self.admin_headers,
+            json={"usernames": ["unknown-user"]},
+        )
+        self.assertEqual(missing_usernames.status_code, 400)
+        self.assertEqual(
+            missing_usernames.get_json(),
+            {"error": "usernames must identify existing users"},
+        )
+
+        unexpected_fields = (
+            (
+                self.client.get(
+                    path, headers=self.admin_headers, json={"name": "ignored"}
+                ),
+                {"error": "unexpected field: name"},
+            ),
+            (
+                self.client.get(
+                    item_path,
+                    headers=self.admin_headers,
+                    json={"name": "ignored"},
+                ),
+                {"error": "unexpected field: name"},
+            ),
+            (
+                self.client.put(
+                    item_path,
+                    headers=self.admin_headers,
+                    json={"created_by_id": 1},
+                ),
+                {"error": "unexpected field: created_by_id"},
+            ),
+            (
+                self.client.delete(
+                    item_path,
+                    headers=self.admin_headers,
+                    json={"name": "ignored"},
+                ),
+                {"error": "unexpected field: name"},
+            ),
+        )
+        for response, expected_error in unexpected_fields:
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.get_json(), expected_error)
+
+        missing_protocol = self.client.put(
+            f"{path}/{protocol_id + 1}",
+            headers=self.admin_headers,
+            json={"description": 42},
+        )
+        self.assertEqual(missing_protocol.status_code, 404)
+        self.assertEqual(
+            missing_protocol.get_json(),
+            {"error": "Exercise protocol not found"},
+        )
+
+        unchanged = self.client.get(item_path, headers=self.admin_headers)
+        self.assertEqual(unchanged.status_code, 200)
+        self.assertEqual(unchanged.get_json()["name"], "Routine")
 
     def test_admin_only_protocol_mutations(self):
         self._register("reader")

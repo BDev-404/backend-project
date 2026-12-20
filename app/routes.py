@@ -33,22 +33,91 @@ def _protocol_json(protocol):
     }
 
 
-def _assigned_users(usernames):
-    if not isinstance(usernames, list) or any(
-        not isinstance(username, str) or not username.strip()
-        for username in usernames
-    ):
-        return None
+def _validate_protocol_payload(
+    *,
+    allowed_fields,
+    required_fields=(),
+    allow_empty_body=False,
+    require_nonempty=False,
+):
+    body = request.get_data(cache=True)
+    if not body:
+        if allow_empty_body:
+            return {}, None
+        return None, {"error": "A JSON object is required"}
 
-    normalized = {username.strip() for username in usernames}
-    users = User.query.filter(User.username.in_(normalized)).all()
-    if len(users) != len(normalized):
-        return None
-    return users
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return None, {"error": "A JSON object is required"}
+
+    unexpected_fields = sorted(set(payload) - set(allowed_fields))
+    if unexpected_fields:
+        return None, {"error": f"unexpected field: {unexpected_fields[0]}"}
+
+    missing_fields = sorted(set(required_fields) - set(payload))
+    if missing_fields:
+        return None, {"error": f"{missing_fields[0]} is required"}
+    if require_nonempty and not payload:
+        return None, {"error": "at least one update field is required"}
+
+    validated = dict(payload)
+    if "name" in validated:
+        name = validated["name"]
+        if not isinstance(name, str) or not name.strip() or len(name) > 160:
+            return None, {
+                "error": "name must be a non-empty string of at most 160 characters"
+            }
+        validated["name"] = name.strip()
+
+    if "description" in validated:
+        description = validated["description"]
+        if description is not None and not isinstance(description, str):
+            return None, {"error": "description must be a string or null"}
+
+    if "usernames" in validated:
+        usernames = validated["usernames"]
+        if not isinstance(usernames, list) or any(
+            not isinstance(username, str) or not username.strip()
+            for username in usernames
+        ):
+            return None, {
+                "error": "usernames must be a list of non-empty strings"
+            }
+
+        normalized_usernames = {username.strip() for username in usernames}
+        users = User.query.filter(
+            User.username.in_(normalized_usernames)
+        ).all()
+        if len(users) != len(normalized_usernames):
+            return None, {"error": "usernames must identify existing users"}
+        validated["authorized_users"] = users
+
+    return validated, None
 
 
-def _valid_name(name):
-    return isinstance(name, str) and bool(name.strip()) and len(name) <= 160
+def _pagination_params():
+    page_values = request.args.getlist("page")
+    per_page_values = request.args.getlist("per_page")
+    if len(page_values) > 1:
+        return None, {"error": "page must be provided once"}
+    if len(per_page_values) > 1:
+        return None, {"error": "per_page must be provided once"}
+
+    try:
+        page = int(page_values[0]) if page_values else 1
+    except ValueError:
+        return None, {"error": "page must be a positive integer"}
+    if page < 1:
+        return None, {"error": "page must be a positive integer"}
+
+    try:
+        per_page = int(per_page_values[0]) if per_page_values else 10
+    except ValueError:
+        return None, {"error": "per_page must be an integer from 1 to 50"}
+    if not 1 <= per_page <= 50:
+        return None, {"error": "per_page must be an integer from 1 to 50"}
+
+    return (page, per_page), None
 
 
 @protocols_bp.post("/auth/register")
@@ -143,21 +212,16 @@ def profile():
 @protocols_bp.post("/exercise-protocols")
 @require_auth(admin_only=True)
 def create_exercise_protocol():
-    payload = _json_object()
-    if payload is None or set(payload) - {"name", "description"}:
-        return {"error": "A valid protocol JSON object is required"}, 400
-    if not _valid_name(payload.get("name")):
-        return {
-            "error": "A non-empty name of at most 160 characters is required"
-        }, 400
-
-    description = payload.get("description")
-    if description is not None and not isinstance(description, str):
-        return {"error": "Description must be a string or null"}, 400
+    payload, error = _validate_protocol_payload(
+        allowed_fields={"name", "description"},
+        required_fields={"name"},
+    )
+    if error:
+        return error, 400
 
     protocol = ExerciseProtocol(
-        name=payload["name"].strip(),
-        description=description,
+        name=payload["name"],
+        description=payload.get("description"),
         created_by_id=g.current_user.id,
     )
     db.session.add(protocol)
@@ -168,10 +232,39 @@ def create_exercise_protocol():
 @protocols_bp.get("/exercise-protocols")
 @require_auth()
 def list_exercise_protocols():
-    protocols = sorted(
-        g.current_user.created_protocols, key=lambda protocol: protocol.id
+    _, error = _validate_protocol_payload(
+        allowed_fields=set(),
+        allow_empty_body=True,
     )
-    return {"exercise_protocols": [_protocol_json(item) for item in protocols]}, 200
+    if error:
+        return error, 400
+
+    pagination, error = _pagination_params()
+    if error:
+        return error, 400
+    page, per_page = pagination
+
+    query = ExerciseProtocol.query.filter_by(
+        created_by_id=g.current_user.id
+    )
+    total = query.count()
+    pages = (total + per_page - 1) // per_page
+    if page > pages:
+        protocols = []
+    else:
+        protocols = (
+            query.order_by(ExerciseProtocol.id.asc())
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+            .all()
+        )
+    return {
+        "exercise_protocols": [_protocol_json(item) for item in protocols],
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "pages": pages,
+    }, 200
 
 
 @protocols_bp.get("/exercise-protocols/<int:protocol_id>")
@@ -185,6 +278,13 @@ def get_exercise_protocol(protocol_id):
         and g.current_user not in protocol.authorized_users
     ):
         return {"error": "Access to this exercise protocol is forbidden"}, 403
+
+    _, error = _validate_protocol_payload(
+        allowed_fields=set(),
+        allow_empty_body=True,
+    )
+    if error:
+        return error, 400
     return _protocol_json(protocol), 200
 
 
@@ -194,33 +294,22 @@ def update_exercise_protocol(protocol_id):
     protocol = db.session.get(ExerciseProtocol, protocol_id)
     if protocol is None:
         return {"error": "Exercise protocol not found"}, 404
+    if protocol.created_by_id != g.current_user.id:
+        return {"error": "Access to this exercise protocol is forbidden"}, 403
 
-    payload = _json_object()
-    allowed_fields = {"name", "description", "usernames"}
-    if (
-        payload is None
-        or not payload
-        or set(payload) - allowed_fields
-    ):
-        return {"error": "A valid protocol update is required"}, 400
+    payload, error = _validate_protocol_payload(
+        allowed_fields={"name", "description", "usernames"},
+        require_nonempty=True,
+    )
+    if error:
+        return error, 400
 
     if "name" in payload:
-        if not _valid_name(payload["name"]):
-            return {
-                "error": "A non-empty name of at most 160 characters is required"
-            }, 400
-        protocol.name = payload["name"].strip()
+        protocol.name = payload["name"]
     if "description" in payload:
-        if payload["description"] is not None and not isinstance(
-            payload["description"], str
-        ):
-            return {"error": "Description must be a string or null"}, 400
         protocol.description = payload["description"]
     if "usernames" in payload:
-        users = _assigned_users(payload["usernames"])
-        if users is None:
-            return {"error": "Usernames must identify existing users"}, 400
-        protocol.authorized_users = users
+        protocol.authorized_users = payload["authorized_users"]
 
     db.session.commit()
     return _protocol_json(protocol), 200
@@ -232,6 +321,16 @@ def delete_exercise_protocol(protocol_id):
     protocol = db.session.get(ExerciseProtocol, protocol_id)
     if protocol is None:
         return {"error": "Exercise protocol not found"}, 404
+    if protocol.created_by_id != g.current_user.id:
+        return {"error": "Access to this exercise protocol is forbidden"}, 403
+
+    _, error = _validate_protocol_payload(
+        allowed_fields=set(),
+        allow_empty_body=True,
+    )
+    if error:
+        return error, 400
+
     db.session.delete(protocol)
     db.session.commit()
     return "", 204
