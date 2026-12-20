@@ -141,8 +141,21 @@ class ApiTests(unittest.TestCase):
 
     def test_registration_login_and_profile(self):
         self.assertEqual(self._register("reader").status_code, 201)
-        self.assertEqual(self._register("reader").status_code, 400)
-        self.assertEqual(self.client.post("/auth/register", json={}).status_code, 400)
+        duplicate_username = self._register("reader")
+        self.assertEqual(duplicate_username.status_code, 409)
+        self.assertEqual(
+            duplicate_username.get_json(),
+            {"error": "Username or email is already registered"},
+        )
+        duplicate_email = self._register("another-reader", "reader@example.com")
+        self.assertEqual(duplicate_email.status_code, 409)
+
+        missing_fields = self.client.post("/auth/register", json={})
+        self.assertEqual(missing_fields.status_code, 400)
+        self.assertEqual(
+            missing_fields.get_json(),
+            {"error": "Valid username, email, and password are required"},
+        )
         self.assertEqual(
             self.client.post(
                 "/auth/login", json={"username": "reader", "password": "wrong"}
@@ -156,6 +169,44 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["username"], "reader")
         self.assertEqual(response.get_json()["role"], "user")
+
+    def test_registration_measures_email_length_after_normalization(self):
+        email = f" {'a' * 249}@x.co "
+        self.assertEqual(len(email.strip()), 254)
+        response = self._register("normalized-email", email)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()["email"], email.strip().lower())
+
+    def test_registration_validation_errors_use_error_object(self):
+        malformed_json = self.client.post(
+            "/auth/register",
+            data="{",
+            content_type="application/json",
+        )
+        invalid_type = self.client.post(
+            "/auth/register",
+            json={
+                "username": 42,
+                "email": "reader@example.com",
+                "password": "user-password",
+            },
+        )
+        too_long_email = self.client.post(
+            "/auth/register",
+            json={
+                "username": "long-email",
+                "email": f"{'a' * 250}@x.co",
+                "password": "user-password",
+            },
+        )
+
+        for response in (
+            malformed_json,
+            invalid_type,
+            too_long_email,
+        ):
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(set(response.get_json()), {"error"})
 
     def test_protocol_listing_and_item_access(self):
         self._register("assigned")
