@@ -1,4 +1,230 @@
-Backend-Project
-Simple update for the time being.
+# Protocols API
 
-npm install
+Protocols is a Flask REST API for user accounts and exercise protocols. It uses
+SQLAlchemy for persistence and JWT bearer tokens for authentication.
+
+## Requirements
+
+- Python 3.11 or later
+- The packages listed in `requirements.txt`
+
+## Setup
+
+Create and activate a virtual environment, then install the Python
+dependencies:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+On macOS or Linux:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Copy `.env.example` to `.env` and set a unique `JWT_SECRET` before starting the
+application:
+
+```powershell
+Copy-Item .env.example .env
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Put the generated value in `.env` as `JWT_SECRET`. Keep `.env` and production
+secrets out of source control.
+
+## Configuration
+
+The application factory accepts `development`, `testing`, or `production` as
+its configuration name.
+
+Set all three `ADMIN_*` values to create an administrator when the application
+starts. Set none of them to disable bootstrap. Partial or conflicting
+configuration fails rather than silently creating a different account.
+Public registration always creates a regular user.
+
+The `testing` configuration uses `sqlite:///test_protocols.db` by default.
+Tests can override settings with the factory's `test_config` argument.
+Production startup requires both `DATABASE_URL` and `JWT_SECRET`.
+
+## Run
+
+With the virtual environment active and `.env` configured, start the
+development server:
+
+```sh
+python -m flask --app "app:create_app('development')" run --debug
+```
+
+The API is available at `http://127.0.0.1:5000/`. The application factory
+initializes the database and migration extensions, registers the Protocols
+blueprint, and creates the configured database tables on startup.
+
+Run the test suite from the project root:
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+## Authentication
+
+Register with `POST /auth/register`, then sign in with `POST /auth/login`.
+Login returns an access token. Send it on protected routes using:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Tokens are signed with HS256 and expire after `JWT_ACCESS_TOKEN_SECONDS`.
+Passwords are stored as password hashes. Do not expose the JWT secret or use a
+development secret in production.
+
+## API
+
+All request and response bodies use JSON unless noted otherwise. Error
+responses use an `error` field.
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| `GET` | `/` | Public | Health-style response identifying the API |
+| `POST` | `/auth/register` | Public | Create a regular user |
+| `POST` | `/auth/login` | Public | Verify credentials and issue a bearer token |
+| `GET` | `/profile` | Authenticated | Return the current user's profile |
+| `POST` | `/exercise-protocols` | Administrator | Create a protocol and optionally assign users |
+| `GET` | `/exercise-protocols` | Authenticated | List protocols visible to the current user |
+| `GET` | `/exercise-protocols/<id>` | Authenticated | Read a protocol the user may access |
+| `PUT` | `/exercise-protocols/<id>` | Administrator | Update protocol fields and assignments |
+| `DELETE` | `/exercise-protocols/<id>` | Administrator | Delete a protocol |
+
+### Example requests
+
+Root response:
+
+```json
+{
+  "message": "Protocols API"
+}
+```
+
+Register a user:
+
+```http
+POST /auth/register
+Content-Type: application/json
+
+{
+  "username": "alex",
+  "email": "alex@example.com",
+  "password": "choose-a-strong-password"
+}
+```
+
+Log in:
+
+```http
+POST /auth/login
+Content-Type: application/json
+
+{
+  "username": "alex",
+  "password": "choose-a-strong-password"
+}
+```
+
+Successful login returns `access_token`, `token_type` (`Bearer`), and
+`expires_in`.
+
+Create a protocol as an administrator:
+
+```http
+POST /exercise-protocols
+Authorization: Bearer <admin_access_token>
+Content-Type: application/json
+
+{
+  "name": "Knee strength",
+  "description": "Progressive strengthening exercises",
+  "usernames": ["alex"]
+}
+```
+
+`description` and `usernames` are optional when creating a protocol. The
+`usernames` value must be an array of existing usernames. Updating a protocol
+accepts one or more of `name`, `description`, and `usernames`.
+
+### Authorization and status codes
+
+- Missing, invalid, or expired bearer tokens return `401`.
+- Authenticated users without administrator privileges receive `403` for
+  administrator-only changes.
+- Regular users can list and read only protocols assigned to them; administrators
+  can list and read all protocols.
+- Requests with invalid or incomplete data return `400`; unknown protocol IDs
+  return `404`.
+- Registration returns `201` when successful. Protocol creation returns `201`,
+  updates return `200`, and deletion returns `204` with an empty body.
+
+## Environment-variable reference
+
+The application loads variables from `.env` when present. Copy
+`.env.example` to `.env` and replace blank secret and administrator values
+before using those features.
+
+| Variable | Purpose | Default / behavior |
+|---|---|---|
+| `DATABASE_URL` | SQLAlchemy database URL | Development defaults to `sqlite:///dev.db`; production requires a value. Testing uses `sqlite:///test_protocols.db` regardless of this variable. |
+| `JWT_SECRET` | Signs and verifies HS256 access tokens | Required by the app factory; set a strong, unique secret. |
+| `JWT_ACCESS_TOKEN_SECONDS` | Access-token lifetime, in seconds | `3600` |
+| `DEBUG` | Flask debug setting | `true` by default in development and testing; `false` otherwise. Accepts `1`, `true`, `yes`, `on`, `0`, `false`, `no`, or `off`, case-insensitively. |
+| `ADMIN_USERNAME` | Username for the optional bootstrap administrator | Optional; must be set together with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. |
+| `ADMIN_EMAIL` | Email for the optional bootstrap administrator | Optional; must be set together with `ADMIN_USERNAME` and `ADMIN_PASSWORD`. |
+| `ADMIN_PASSWORD` | Password for the optional bootstrap administrator | Optional; must be set together with `ADMIN_USERNAME` and `ADMIN_EMAIL`. |
+| `MIGRATIONS_DIR` | Intended Flask-Migrate scripts directory | Defaults to `migrations`. It is currently read into configuration but is not passed to `migrate.init_app`; Flask-Migrate therefore uses its own default directory, `migrations`. |
+
+Production startup requires `DATABASE_URL` and `JWT_SECRET`. Do not commit
+`.env` or use development secrets in production.
+
+## Migration status and process
+
+Flask-Migrate is initialized, but the repository currently has no `migrations/`
+directory or committed Alembic revisions. The app factory calls
+`db.create_all()` at startup, so the current schema is created directly from
+the models rather than applied from versioned migrations. Migration-based
+schema changes are not yet established.
+
+Before adopting migrations, remove or otherwise disable the startup
+`db.create_all()` call so the migration history is the source of schema
+changes, and pass the configured `MIGRATIONS_DIR` to
+`migrate.init_app(app, db, directory=...)`. Then, from the project root with
+the intended database configured:
+
+1. Initialize the migration repository once:
+
+   ```sh
+   python -m flask --app "app:create_app('development')" db init
+   ```
+
+2. After changing SQLAlchemy models, generate and review a revision:
+
+   ```sh
+   python -m flask --app "app:create_app('development')" db migrate -m "Describe the schema change"
+   ```
+
+   Check the generated revision before applying it; autogeneration may require
+   manual edits.
+
+3. Apply the reviewed revision to the configured database:
+
+   ```sh
+   python -m flask --app "app:create_app('development')" db upgrade
+   ```
+
+Set `MIGRATIONS_DIR` to the same directory passed to Flask-Migrate when using
+a custom location. Back up existing databases before introducing migration
+history; databases already created by `db.create_all()` may need a deliberate
+baseline rather than a direct initial upgrade.
