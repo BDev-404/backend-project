@@ -21,7 +21,7 @@ def create_access_token(user):
         current_app.config["JWT_SECRET"],
         algorithm="HS256",
     )
-
+###
 
 def require_auth(admin_only=False):
     def decorator(view):
