@@ -62,13 +62,7 @@ def register():
     password = payload.get("password")
     if (
         not isinstance(username, str)
-        or not username.strip()
-        or len(username.strip()) > 80
         or not isinstance(email, str)
-        or "@" not in email
-        or not email.split("@", 1)[0].strip()
-        or not email.split("@", 1)[1].strip()
-        or len(email) > 254
         or not isinstance(password, str)
         or not password
     ):
@@ -78,11 +72,23 @@ def register():
 
     username = username.strip()
     email = email.strip().lower()
+    if (
+        not username
+        or len(username) > 80
+        or "@" not in email
+        or not email.split("@", 1)[0]
+        or not email.split("@", 1)[1]
+        or len(email) > 254
+    ):
+        return {
+            "error": "Valid username, email, and password are required"
+        }, 400
+
     existing = User.query.filter(
         or_(User.username == username, User.email == email)
     ).first()
     if existing:
-        return {"error": "Username or email is already registered"}, 400
+        return {"error": "Username or email is already registered"}, 409
 
     user = User(username=username, email=email)
     user.set_password(password)
