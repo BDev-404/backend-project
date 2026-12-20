@@ -2,6 +2,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import patch
 
+import jwt
 from sqlalchemy import inspect
 
 from app import create_app
@@ -167,8 +168,47 @@ class ApiTests(unittest.TestCase):
         headers = self._authorization("reader", "user-password")
         response = self.client.get("/profile", headers=headers)
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.get_json()), {"id", "username", "email"})
         self.assertEqual(response.get_json()["username"], "reader")
-        self.assertEqual(response.get_json()["role"], "user")
+        self.assertNotIn("password_hash", response.get_json())
+
+    def test_access_token_includes_current_user_role(self):
+        self._register("token-role")
+        response = self.client.post(
+            "/auth/login",
+            json={"username": "token-role", "password": "user-password"},
+        )
+        claims = jwt.decode(
+            response.get_json()["access_token"],
+            self.app.config["JWT_SECRET"],
+            algorithms=["HS256"],
+        )
+        self.assertEqual(claims["role"], "user")
+
+    def test_admin_authorization_uses_database_role(self):
+        self._register("ordinary")
+        response = self.client.post(
+            "/auth/login",
+            json={"username": "ordinary", "password": "user-password"},
+        )
+        claims = jwt.decode(
+            response.get_json()["access_token"],
+            self.app.config["JWT_SECRET"],
+            algorithms=["HS256"],
+        )
+        claims["role"] = "admin"
+        token_with_admin_claim = jwt.encode(
+            claims,
+            self.app.config["JWT_SECRET"],
+            algorithm="HS256",
+        )
+
+        forbidden = self.client.post(
+            "/exercise-protocols",
+            headers={"Authorization": f"Bearer {token_with_admin_claim}"},
+            json={"name": "Must remain forbidden"},
+        )
+        self.assertEqual(forbidden.status_code, 403)
 
     def test_registration_measures_email_length_after_normalization(self):
         email = f" {'a' * 249}@x.co "

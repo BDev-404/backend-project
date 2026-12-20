@@ -14,6 +14,7 @@ def create_access_token(user):
     return jwt.encode(
         {
             "sub": str(user.id),
+            "role": user.role,
             "iat": now,
             "exp": now + timedelta(seconds=expires_in),
         },
