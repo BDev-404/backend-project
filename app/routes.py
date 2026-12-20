@@ -144,7 +144,7 @@ def profile():
 @require_auth(admin_only=True)
 def create_exercise_protocol():
     payload = _json_object()
-    if payload is None or set(payload) - {"name", "description", "usernames"}:
+    if payload is None or set(payload) - {"name", "description"}:
         return {"error": "A valid protocol JSON object is required"}, 400
     if not _valid_name(payload.get("name")):
         return {
@@ -154,16 +154,11 @@ def create_exercise_protocol():
     description = payload.get("description")
     if description is not None and not isinstance(description, str):
         return {"error": "Description must be a string or null"}, 400
-    usernames = payload.get("usernames", [])
-    users = _assigned_users(usernames)
-    if users is None:
-        return {"error": "Usernames must identify existing users"}, 400
 
     protocol = ExerciseProtocol(
         name=payload["name"].strip(),
         description=description,
         created_by_id=g.current_user.id,
-        authorized_users=users,
     )
     db.session.add(protocol)
     db.session.commit()
@@ -173,12 +168,9 @@ def create_exercise_protocol():
 @protocols_bp.get("/exercise-protocols")
 @require_auth()
 def list_exercise_protocols():
-    if g.current_user.role == "admin":
-        protocols = ExerciseProtocol.query.order_by(ExerciseProtocol.id).all()
-    else:
-        protocols = sorted(
-            g.current_user.accessible_protocols, key=lambda protocol: protocol.id
-        )
+    protocols = sorted(
+        g.current_user.created_protocols, key=lambda protocol: protocol.id
+    )
     return {"exercise_protocols": [_protocol_json(item) for item in protocols]}, 200
 
 

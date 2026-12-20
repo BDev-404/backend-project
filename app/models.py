@@ -34,6 +34,11 @@ class User(db.Model):
         default=lambda: datetime.now(timezone.utc),
     )
     role = db.Column(db.String(20), nullable=False, default="user")
+    created_protocols = db.relationship(
+        "ExerciseProtocol",
+        back_populates="creator",
+        foreign_keys="ExerciseProtocol.created_by_id",
+    )
     accessible_protocols = db.relationship(
         "ExerciseProtocol",
         secondary=protocol_access,
@@ -55,6 +60,11 @@ class ExerciseProtocol(db.Model):
     description = db.Column(db.Text)
     created_by_id = db.Column(
         db.Integer, db.ForeignKey("users.id"), nullable=False
+    )
+    creator = db.relationship(
+        "User",
+        back_populates="created_protocols",
+        foreign_keys=[created_by_id],
     )
     authorized_users = db.relationship(
         "User",

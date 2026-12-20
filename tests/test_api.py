@@ -8,7 +8,7 @@ from sqlalchemy import inspect
 from app import create_app
 from app.config import ProductionConfig
 from app.extensions import db
-from app.models import User
+from app.models import ExerciseProtocol, User
 
 
 class ApiTests(unittest.TestCase):
@@ -80,6 +80,22 @@ class ApiTests(unittest.TestCase):
             user = db.session.get(User, response.get_json()["id"])
             self.assertIsNotNone(user)
             self.assertIsInstance(user.created_at, datetime)
+
+    def test_exercise_protocol_creator_relationship(self):
+        response = self.client.post(
+            "/exercise-protocols",
+            headers=self.admin_headers,
+            json={"name": "Creator relationship"},
+        )
+        self.assertEqual(response.status_code, 201)
+
+        with self.app.app_context():
+            protocol = db.session.get(
+                ExerciseProtocol, response.get_json()["id"]
+            )
+            creator = db.session.get(User, 1)
+            self.assertIs(protocol.creator, creator)
+            self.assertIn(protocol, creator.created_protocols)
 
     def test_development_factory_leaves_schema_to_migrations(self):
         app = create_app(
@@ -257,18 +273,42 @@ class ApiTests(unittest.TestCase):
             json={
                 "name": "Knee strength",
                 "description": "Progressive strengthening",
-                "usernames": ["assigned"],
             },
         )
         self.assertEqual(create_response.status_code, 201)
         protocol_id = create_response.get_json()["id"]
+        self.assertEqual(
+            self.client.put(
+                f"/exercise-protocols/{protocol_id}",
+                headers=self.admin_headers,
+                json={"usernames": ["assigned"]},
+            ).status_code,
+            200,
+        )
+        with self.app.app_context():
+            assigned_user = User.query.filter_by(username="assigned").one()
+            assigned_protocol = ExerciseProtocol(
+                name="Assigned user's protocol",
+                created_by_id=assigned_user.id,
+            )
+            db.session.add(assigned_protocol)
+            db.session.commit()
+            assigned_protocol_id = assigned_protocol.id
 
         assigned_headers = self._authorization("assigned", "user-password")
         unassigned_headers = self._authorization("unassigned", "user-password")
+        admin_listed = self.client.get(
+            "/exercise-protocols", headers=self.admin_headers
+        ).get_json()["exercise_protocols"]
+        self.assertEqual([item["id"] for item in admin_listed], [protocol_id])
         listed = self.client.get(
             "/exercise-protocols", headers=assigned_headers
         ).get_json()["exercise_protocols"]
-        self.assertEqual([item["id"] for item in listed], [protocol_id])
+        self.assertEqual([item["id"] for item in listed], [assigned_protocol_id])
+        unassigned_listed = self.client.get(
+            "/exercise-protocols", headers=unassigned_headers
+        ).get_json()["exercise_protocols"]
+        self.assertEqual(unassigned_listed, [])
         self.assertEqual(
             self.client.get(
                 f"/exercise-protocols/{protocol_id}", headers=assigned_headers
@@ -283,10 +323,50 @@ class ApiTests(unittest.TestCase):
         )
         self.assertEqual(
             self.client.get(
-                f"/exercise-protocols/{protocol_id + 1}",
+                f"/exercise-protocols/{assigned_protocol_id + 1}",
                 headers=assigned_headers,
             ).status_code,
             404,
+        )
+
+    def test_protocol_collection_is_scoped_to_creator(self):
+        with self.app.app_context():
+            owner_a = User(
+                username="owner-a",
+                email="owner-a@example.com",
+                role="admin",
+            )
+            owner_a.set_password("owner-a-password")
+            owner_b = User(
+                username="owner-b",
+                email="owner-b@example.com",
+                role="admin",
+            )
+            owner_b.set_password("owner-b-password")
+            db.session.add_all([owner_a, owner_b])
+            db.session.commit()
+
+        headers_a = self._authorization("owner-a", "owner-a-password")
+        headers_b = self._authorization("owner-b", "owner-b-password")
+        created_a = self.client.post(
+            "/exercise-protocols",
+            headers=headers_a,
+            json={"name": "Owner A protocol"},
+        )
+        created_b = self.client.post(
+            "/exercise-protocols",
+            headers=headers_b,
+            json={"name": "Owner B protocol"},
+        )
+        self.assertEqual(created_a.status_code, 201)
+        self.assertEqual(created_b.status_code, 201)
+
+        listed_by_a = self.client.get(
+            "/exercise-protocols", headers=headers_a
+        ).get_json()["exercise_protocols"]
+        self.assertEqual(
+            [protocol["id"] for protocol in listed_by_a],
+            [created_a.get_json()["id"]],
         )
 
     def test_admin_only_protocol_mutations(self):
@@ -307,7 +387,15 @@ class ApiTests(unittest.TestCase):
             self.client.post(
                 path,
                 headers=self.admin_headers,
-                json={"name": "Routine", "usernames": ["missing"]},
+                json={"name": "Routine", "usernames": ["reader"]},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                path,
+                headers=self.admin_headers,
+                json={"name": "Routine", "created_by_id": 1},
             ).status_code,
             400,
         )
@@ -315,7 +403,7 @@ class ApiTests(unittest.TestCase):
         created = self.client.post(
             path,
             headers=self.admin_headers,
-            json={"name": "Routine", "usernames": ["reader"]},
+            json={"name": "Routine"},
         )
         self.assertEqual(created.status_code, 201)
         protocol_id = created.get_json()["id"]
