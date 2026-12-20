@@ -13,6 +13,11 @@ def index():
     return {"message": "Protocols API"}
 
 
+@protocols_bp.get("/health")
+def health():
+    return {"status": "healthy"}
+
+
 def _json_object():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
