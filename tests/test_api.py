@@ -1,0 +1,233 @@
+import unittest
+from unittest.mock import patch
+
+from app import create_app
+from app.config import ProductionConfig
+from app.extensions import db
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(
+            "testing",
+            {
+                "TESTING": True,
+                "SQLALCHEMY_DATABASE_URI": "sqlite://",
+                "JWT_SECRET": "test-secret-key-with-at-least-thirty-two-bytes",
+                "ADMIN_USERNAME": "admin",
+                "ADMIN_EMAIL": "admin@example.com",
+                "ADMIN_PASSWORD": "admin-password",
+            },
+        )
+        self.client = self.app.test_client()
+        self.admin_headers = self._authorization("admin", "admin-password")
+
+    def tearDown(self):
+        with self.app.app_context():
+            db.session.remove()
+            db.drop_all()
+            db.engine.dispose()
+
+    def _register(self, username, email=None):
+        return self.client.post(
+            "/auth/register",
+            json={
+                "username": username,
+                "email": email or f"{username}@example.com",
+                "password": "user-password",
+            },
+        )
+
+    def _authorization(self, username, password):
+        response = self.client.post(
+            "/auth/login", json={"username": username, "password": password}
+        )
+        self.assertEqual(response.status_code, 200)
+        return {"Authorization": f"Bearer {response.get_json()['access_token']}"}
+
+    def test_factory_and_index_route(self):
+        self.assertEqual(self.app.config["SQLALCHEMY_DATABASE_URI"], "sqlite://")
+        self.assertEqual(
+            self.app.config["JWT_SECRET"],
+            "test-secret-key-with-at-least-thirty-two-bytes",
+        )
+        self.assertIn("sqlalchemy", self.app.extensions)
+        self.assertIn("migrate", self.app.extensions)
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"message": "Protocols API"})
+
+    def test_production_requires_database_url(self):
+        with (
+            patch.object(ProductionConfig, "DATABASE_URL", None),
+            patch.object(ProductionConfig, "SQLALCHEMY_DATABASE_URI", None),
+            patch.object(
+                ProductionConfig, "JWT_SECRET", "production-test-secret"
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "DATABASE_URL"):
+                create_app("production")
+
+    def test_production_uses_environment_database_and_secret(self):
+        with (
+            patch.object(ProductionConfig, "DATABASE_URL", "sqlite://"),
+            patch.object(ProductionConfig, "SQLALCHEMY_DATABASE_URI", "sqlite://"),
+            patch.object(
+                ProductionConfig,
+                "JWT_SECRET",
+                "production-test-secret-with-at-least-thirty-two-bytes",
+            ),
+        ):
+            app = create_app(
+                "production",
+                {
+                    "ADMIN_USERNAME": None,
+                    "ADMIN_EMAIL": None,
+                    "ADMIN_PASSWORD": None,
+                },
+            )
+        try:
+            self.assertEqual(app.config["SQLALCHEMY_DATABASE_URI"], "sqlite://")
+            self.assertEqual(
+                app.config["JWT_SECRET"],
+                "production-test-secret-with-at-least-thirty-two-bytes",
+            )
+        finally:
+            with app.app_context():
+                db.session.remove()
+                db.drop_all()
+                db.engine.dispose()
+
+    def test_registration_login_and_profile(self):
+        self.assertEqual(self._register("reader").status_code, 201)
+        self.assertEqual(self._register("reader").status_code, 400)
+        self.assertEqual(self.client.post("/auth/register", json={}).status_code, 400)
+        self.assertEqual(
+            self.client.post(
+                "/auth/login", json={"username": "reader", "password": "wrong"}
+            ).status_code,
+            401,
+        )
+        self.assertEqual(self.client.get("/profile").status_code, 401)
+
+        headers = self._authorization("reader", "user-password")
+        response = self.client.get("/profile", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["username"], "reader")
+        self.assertEqual(response.get_json()["role"], "user")
+
+    def test_protocol_listing_and_item_access(self):
+        self._register("assigned")
+        self._register("unassigned")
+        create_response = self.client.post(
+            "/exercise-protocols",
+            headers=self.admin_headers,
+            json={
+                "name": "Knee strength",
+                "description": "Progressive strengthening",
+                "usernames": ["assigned"],
+            },
+        )
+        self.assertEqual(create_response.status_code, 201)
+        protocol_id = create_response.get_json()["id"]
+
+        assigned_headers = self._authorization("assigned", "user-password")
+        unassigned_headers = self._authorization("unassigned", "user-password")
+        listed = self.client.get(
+            "/exercise-protocols", headers=assigned_headers
+        ).get_json()["exercise_protocols"]
+        self.assertEqual([item["id"] for item in listed], [protocol_id])
+        self.assertEqual(
+            self.client.get(
+                f"/exercise-protocols/{protocol_id}", headers=assigned_headers
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/exercise-protocols/{protocol_id}", headers=unassigned_headers
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/exercise-protocols/{protocol_id + 1}",
+                headers=assigned_headers,
+            ).status_code,
+            404,
+        )
+
+    def test_admin_only_protocol_mutations(self):
+        self._register("reader")
+        reader_headers = self._authorization("reader", "user-password")
+        path = "/exercise-protocols"
+
+        self.assertEqual(
+            self.client.post(path, json={"name": "Routine"}).status_code, 401
+        )
+        self.assertEqual(
+            self.client.post(
+                path, headers=reader_headers, json={"name": "Routine"}
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                path,
+                headers=self.admin_headers,
+                json={"name": "Routine", "usernames": ["missing"]},
+            ).status_code,
+            400,
+        )
+
+        created = self.client.post(
+            path,
+            headers=self.admin_headers,
+            json={"name": "Routine", "usernames": ["reader"]},
+        )
+        self.assertEqual(created.status_code, 201)
+        protocol_id = created.get_json()["id"]
+        item_path = f"{path}/{protocol_id}"
+
+        updated = self.client.put(
+            item_path,
+            headers=self.admin_headers,
+            json={"name": "Updated routine", "description": "New details"},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.get_json()["name"], "Updated routine")
+        self.assertEqual(
+            self.client.put(
+                item_path, headers=self.admin_headers, json={"name": ""}
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.put(
+                item_path, headers=reader_headers, json={"name": "No"}
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.put(
+                f"{path}/{protocol_id + 1}",
+                headers=self.admin_headers,
+                json={"name": "Missing"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.delete(item_path, headers=reader_headers).status_code,
+            403,
+        )
+        deleted = self.client.delete(item_path, headers=self.admin_headers)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(deleted.data, b"")
+        self.assertEqual(
+            self.client.delete(item_path, headers=self.admin_headers).status_code,
+            404,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
