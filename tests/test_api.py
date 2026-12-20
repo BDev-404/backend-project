@@ -1,9 +1,13 @@
 import unittest
+from datetime import datetime
 from unittest.mock import patch
+
+from sqlalchemy import inspect
 
 from app import create_app
 from app.config import ProductionConfig
 from app.extensions import db
+from app.models import User
 
 
 class ApiTests(unittest.TestCase):
@@ -19,6 +23,16 @@ class ApiTests(unittest.TestCase):
                 "ADMIN_PASSWORD": "admin-password",
             },
         )
+        with self.app.app_context():
+            db.create_all()
+            admin = User(
+                username="admin",
+                email="admin@example.com",
+                role="admin",
+            )
+            admin.set_password("admin-password")
+            db.session.add(admin)
+            db.session.commit()
         self.client = self.app.test_client()
         self.admin_headers = self._authorization("admin", "admin-password")
 
@@ -56,6 +70,33 @@ class ApiTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), {"message": "Protocols API"})
+
+    def test_user_registration_sets_created_at(self):
+        response = self._register("timestamped")
+        self.assertEqual(response.status_code, 201)
+
+        with self.app.app_context():
+            user = db.session.get(User, response.get_json()["id"])
+            self.assertIsNotNone(user)
+            self.assertIsInstance(user.created_at, datetime)
+
+    def test_development_factory_leaves_schema_to_migrations(self):
+        app = create_app(
+            "development",
+            {
+                "SQLALCHEMY_DATABASE_URI": "sqlite://",
+                "JWT_SECRET": "development-test-secret",
+                "ADMIN_USERNAME": None,
+                "ADMIN_EMAIL": None,
+                "ADMIN_PASSWORD": None,
+            },
+        )
+        try:
+            with app.app_context():
+                self.assertFalse(inspect(db.engine).has_table("users"))
+        finally:
+            with app.app_context():
+                db.engine.dispose()
 
     def test_production_requires_database_url(self):
         with (

@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .extensions import db
@@ -26,6 +28,11 @@ class User(db.Model):
     username = db.Column(db.String(80), unique=True, nullable=False)
     email = db.Column(db.String(254), unique=True, nullable=False)
     password_hash = db.Column(db.String(256), nullable=False)
+    created_at = db.Column(
+        db.TIMESTAMP(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
     role = db.Column(db.String(20), nullable=False, default="user")
     accessible_protocols = db.relationship(
         "ExerciseProtocol",

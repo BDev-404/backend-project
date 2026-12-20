@@ -3,6 +3,20 @@
 Protocols is a Flask REST API for user accounts and exercise protocols. It uses
 SQLAlchemy for persistence and JWT bearer tokens for authentication.
 
+## Core resource and model relationships
+
+The core resource is an `ExerciseProtocol`, which stores its name,
+description, and creating user's ID. A protocol can be assigned to multiple
+users through the `protocol_access` association table.
+`User.accessible_protocols` and `ExerciseProtocol.authorized_users` represent
+the two sides of that many-to-many relationship.
+
+`User` stores a unique username, email, password hash, role, and a
+`created_at` timestamp defaulted from the UTC clock. New registrations receive
+the `user` role. The timestamp is stored in the model but is not currently
+included in user API responses. Existing databases will need a migration for
+this new column; `db.create_all()` does not alter existing tables.
+
 ## Requirements
 
 - Python 3.11 or later
@@ -62,8 +76,10 @@ python -m flask --app "app:create_app('development')" run --debug
 ```
 
 The API is available at `http://127.0.0.1:5000/`. The application factory
-initializes the database and migration extensions, registers the Protocols
-blueprint, and creates the configured database tables on startup.
+initializes the database and migration extensions and registers the Protocols
+blueprint; it does not create tables. Apply database migrations before
+starting against a fresh development or production database. Tests create
+their schema explicitly in the test fixture.
 
 Run the test suite from the project root:
 
@@ -184,47 +200,49 @@ before using those features.
 | `ADMIN_USERNAME` | Username for the optional bootstrap administrator | Optional; must be set together with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. |
 | `ADMIN_EMAIL` | Email for the optional bootstrap administrator | Optional; must be set together with `ADMIN_USERNAME` and `ADMIN_PASSWORD`. |
 | `ADMIN_PASSWORD` | Password for the optional bootstrap administrator | Optional; must be set together with `ADMIN_USERNAME` and `ADMIN_EMAIL`. |
-| `MIGRATIONS_DIR` | Intended Flask-Migrate scripts directory | Defaults to `migrations`. It is currently read into configuration but is not passed to `migrate.init_app`; Flask-Migrate therefore uses its own default directory, `migrations`. |
+| `MIGRATIONS_DIR` | Flask-Migrate scripts directory | Defaults to `migrations` and is passed to Flask-Migrate by the application factory. |
 
 Production startup requires `DATABASE_URL` and `JWT_SECRET`. Do not commit
 `.env` or use development secrets in production.
 
 ## Migration status and process
 
-Flask-Migrate is initialized, but the repository currently has no `migrations/`
-directory or committed Alembic revisions. The app factory calls
-`db.create_all()` at startup, so the current schema is created directly from
-the models rather than applied from versioned migrations. Migration-based
-schema changes are not yet established.
+The working tree contains two uncommitted Alembic revisions:
 
-Before adopting migrations, remove or otherwise disable the startup
-`db.create_all()` call so the migration history is the source of schema
-changes, and pass the configured `MIGRATIONS_DIR` to
-`migrate.init_app(app, db, directory=...)`. Then, from the project root with
-the intended database configured:
+- `41542566f17e` is a baseline for `users`, `exercise_protocols`, and
+  `protocol_access`, before `User.created_at` was added.
+- `373df372a0fb` adds `User.created_at` and backfills existing rows before
+  enforcing `NOT NULL`.
 
-1. Initialize the migration repository once:
+The app factory does not create tables; Alembic manages the application
+schema. Tests create tables explicitly for their isolated database.
 
-   ```sh
-   python -m flask --app "app:create_app('development')" db init
-   ```
+On a fresh database, apply both revisions with:
 
-2. After changing SQLAlchemy models, generate and review a revision:
+```sh
+python -m flask --app "app:create_app('development')" db upgrade
+```
 
-   ```sh
-   python -m flask --app "app:create_app('development')" db migrate -m "Describe the schema change"
-   ```
+For a database already created before migrations, verify its schema matches
+the baseline first. The configured SQLite database currently has the three
+baseline tables without `users.created_at`, and its `alembic_version` table is
+empty. For that verified schema, mark the baseline as applied and run the
+timestamp migration:
 
-   Check the generated revision before applying it; autogeneration may require
-   manual edits.
+```sh
+python -m flask --app "app:create_app('development')" db stamp 41542566f17e
+python -m flask --app "app:create_app('development')" db upgrade
+```
 
-3. Apply the reviewed revision to the configured database:
+Do not stamp a database whose schema differs from the baseline; create a
+data-preserving migration for that schema instead. Back up databases before
+applying schema changes.
 
-   ```sh
-   python -m flask --app "app:create_app('development')" db upgrade
-   ```
+After future model changes, generate and review a revision with:
 
-Set `MIGRATIONS_DIR` to the same directory passed to Flask-Migrate when using
-a custom location. Back up existing databases before introducing migration
-history; databases already created by `db.create_all()` may need a deliberate
-baseline rather than a direct initial upgrade.
+```sh
+python -m flask --app "app:create_app('development')" db migrate -m "Describe the schema change"
+```
+
+Inspect the generated migration, then apply it with `db upgrade`. Back up
+existing databases before schema changes.

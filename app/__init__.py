@@ -1,5 +1,5 @@
 from flask import Flask
-from sqlalchemy import or_
+from sqlalchemy import inspect, or_
 
 from .config import DevelopmentConfig, ProductionConfig, TestingConfig
 from .extensions import db, migrate
@@ -30,12 +30,26 @@ def create_app(config_name, test_config=None):
         raise RuntimeError("JWT_SECRET must be configured")
 
     db.init_app(app)
-    migrate.init_app(app, db)
+    migrate.init_app(app, db, directory=app.config["MIGRATIONS_DIR"])
     app.register_blueprint(protocols_bp)
 
     with app.app_context():
-        db.create_all()
-        _bootstrap_admin(app.config)
+        inspector = inspect(db.engine)
+        if inspector.has_table(User.__tablename__):
+            user_columns = {
+                column["name"]
+                for column in inspector.get_columns(User.__tablename__)
+            }
+            required_columns = {
+                "id",
+                "username",
+                "email",
+                "password_hash",
+                "created_at",
+                "role",
+            }
+            if required_columns.issubset(user_columns):
+                _bootstrap_admin(app.config)
 
     return app
 
