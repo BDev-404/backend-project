@@ -66,7 +66,78 @@ The `testing` configuration uses `sqlite:///test_protocols.db` by default.
 Tests can override settings with the factory's `test_config` argument.
 Production startup requires both `DATABASE_URL` and `JWT_SECRET`.
 
-## Run
+## Database migrations
+
+The migration history contains:
+
+- `41542566f17e`, the baseline schema for `users`, `exercise_protocols`, and
+  `protocol_access`.
+- `373df372a0fb`, which adds `User.created_at`, backfills existing users, and
+  then enforces `NOT NULL`.
+
+On a fresh database, apply both revisions:
+
+```sh
+python -m flask --app "app:create_app('development')" db upgrade
+```
+
+For a database created before migrations, verify that its schema matches the
+baseline before stamping it. A database with the verified baseline schema can
+be marked as having the baseline applied, then upgraded:
+
+```sh
+python -m flask --app "app:create_app('development')" db stamp 41542566f17e
+python -m flask --app "app:create_app('development')" db upgrade
+```
+
+Do not stamp a database whose schema differs from the baseline; create a
+data-preserving migration for that schema instead. Back up databases before
+applying schema changes. After changing models, generate and review a
+migration, then apply it:
+
+```sh
+python -m flask --app "app:create_app('development')" db migrate -m "Describe the schema change"
+python -m flask --app "app:create_app('development')" db upgrade
+```
+
+Review generated revisions because autogeneration may require manual edits.
+
+## Run with Docker Compose
+
+Copy `.env.example` to `.env` and replace the placeholder values, including
+`POSTGRES_PASSWORD` and `JWT_SECRET`. The app's `DATABASE_URL` must use the
+Compose service hostname `db`, not `localhost`. The optional `ADMIN_*` values
+must all be set to bootstrap an administrator.
+
+Build and start PostgreSQL and the web service:
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+Apply migrations inside the production-configured web container:
+
+```sh
+docker compose exec web flask --app "app:create_app('production')" db upgrade
+```
+
+If `ADMIN_*` values are set, restart `web` after the initial migration so the
+app factory can bootstrap the administrator against the newly created schema:
+
+```sh
+docker compose restart web
+```
+
+The web service listens on port `8000` by default; set `PORT` to use another
+port. Check the service with `http://127.0.0.1:8000/health`.
+
+PostgreSQL data is stored in the named `postgres_data` volume. A normal
+`docker compose down` followed by `docker compose up -d` preserves it. Do not
+add `-v` to `docker compose down` unless you intend to delete the database
+volume and its data.
+
+## Run and test
 
 With the virtual environment active and `.env` configured, start the
 development server:
